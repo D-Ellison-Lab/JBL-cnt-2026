@@ -38,15 +38,6 @@ here()
 # ============================================================================
 
 SO_1 <- readRDS("SO_Calb_INTACT.rds")
-#SO_1 <- readRDS(here("Dataset", "SO_vehicle.rds"))
-SO_1
-
-# An object of class Seurat 
-# 24798 features across 64911 samples within 1 assay 
-# Active assay: RNA (24798 features, 2000 variable features)
-# 7 layers present: data, counts, scale.data.1, scale.data.2, scale.data.3, scale.data.4, scale.data
-# 4 dimensional reductions calculated: pca, umap.unintegrated, integrated.cca, umap
-#An object of class Seurat 
 
 # ============================================================================
 # Fig. 3A: UMAP of DCT1, DCT2, CNT1, CNTT, CNT2 and PC-CD (also creates class_CNT_Ellison)
@@ -151,8 +142,8 @@ ggsave(
 head(SO_1@meta.data)
 
 markers.to.plot.Ca <- c(
-                      "Slc8a1",       # DCT2, CNT
-                      "Calb1",        # DCT2, CNT
+                      "Slc8a1",      
+                      "Calb1",        
                       "Trpv5",
                       "S100g", 
                       "Kl", 
@@ -163,14 +154,14 @@ markers.to.plot.Ca <- c(
 
 
 markers.to.plot.Na <- c(
-                      "Scnn1a",       # Distal
-                      "Scnn1b",       # Distal
-                      "Scnn1g",       # Distal
+                      "Scnn1a",       
+                      "Scnn1b",       
+                      "Scnn1g",       
                       "Hsd11b2",
-                      "Nr3c2", # PC
+                      "Nr3c2", 
                       "Aqp2", 
                       "Aqp3", 
-                      "Apq4",
+                      "Aqp4",
                       "Avpr2"
                       )       
 
@@ -190,7 +181,7 @@ f2<-DotPlot(SO_1,
 f2
 
 
-ggsave(here("Dotplot_Ca_casette_JBL.svg"), plot = f2, device = "svg")
+ggsave(here("Dotplot_Ca_cassette_JBL.svg"), plot = f2, device = "svg")
 
 
 f2<-DotPlot(SO_1,
@@ -208,20 +199,20 @@ f2<-DotPlot(SO_1,
 f2
 
 
-ggsave(here("Dotplot_Na.Water_cassete_JBL.svg"), plot = f2, device = "svg")
+ggsave(here("Dotplot_Na.Water_cassette_JBL.svg"), plot = f2, device = "svg")
 
 # ============================================================================
 # Fig. 3D (part 1): Monocle3 pseudotime rooted in DCT2
 # ============================================================================
 
-# convertir seurat a monocle 
+# Convert Seurat object to a Monocle cell_data_set
 cds <- as.cell_data_set(SO_1) 
 
-# Transferir embedding UMAP de Seurat 
+# Transfer UMAP embeddings from Seurat
 reducedDims(cds)$UMAP <- Embeddings(SO_1, "umap")
 
 
-# Filtrar población tubular de interés
+# Subset tubular cell populations of interest
 cells_use <- colnames(cds)[
   colData(cds)$class_CNT_Ellison %in%
     c("DCT2","CNT1","CNT_T","CNT2","PC-CD")
@@ -229,20 +220,20 @@ cells_use <- colnames(cds)[
 
 cds <- cds[, cells_use]
 
-# revisar cuántas células quedaron
+# Check the number of retained cells per cell type
 print(ncol(cds))
 print(table(colData(cds)$class_CNT_Ellison))
 
-# clustering monocle
+# Perform clustering in Monocle
 cds <- cluster_cells( cds, reduction_method = "UMAP" )
 
-# aprender trayectoria
+# Learn the trajectory graph
 cds <- learn_graph(
   cds,
   use_partition = FALSE
 )
 
-# función para seleccionar root automáticamente
+# Define a function to automatically select the root node
 get_root_node <- function(cds, cluster_name = "DCT2") {
 
   cell_ids <- colnames(cds)[
@@ -272,13 +263,13 @@ get_root_node <- function(cds, cluster_name = "DCT2") {
   return(root_pr_nodes)
 }
 
-# ordenar pseudotime
+# Order cells along pseudotime
 cds <- order_cells(
   cds,
   root_pr_nodes = get_root_node(cds, "DCT2")
 )
 
-# visualizar pseudotime
+# Visualize pseudotime
 plot_cells(
   cds,
   color_cells_by = "pseudotime",
@@ -286,7 +277,7 @@ plot_cells(
   cell_size = 0.5
 ) + scale_color_viridis_c()
 
-# verificar clusters biológicos
+# Verify biological cluster annotations
 plot_cells(
   cds,
   color_cells_by = "class_CNT_Ellison",
@@ -299,12 +290,7 @@ plot_cells(
 # ============================================================================
 
 # ============================================================
-# 1. Load libraries
-# ============================================================
-
-
-# ============================================================
-# 2. Define gene sets
+# 1. Define gene sets
 # ============================================================
 
 Ca_cassette_JBL <- list(c(
