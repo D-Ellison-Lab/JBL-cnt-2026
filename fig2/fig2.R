@@ -38,7 +38,57 @@ SO_1 <- readRDS("SO_Calb_INTACT.rds")
 # ============================================================================
 
 # ------------------------------------------------------------------
-# 1. Define cell type color palette
+# 1. Annotate original Seurat clusters
+# ------------------------------------------------------------------
+
+# Created a new metadata column with contents of seurat_clusters 
+SO_1$class_distal <- SO_1$seurat_clusters
+
+SO_1@meta.data <- SO_1@meta.data %>%
+  mutate(
+    class.distal = dplyr::case_when(
+      seurat_clusters == 0  ~ "DCT1_1",
+      seurat_clusters == 1  ~ "DCT2",
+      seurat_clusters == 2  ~ "DCT1_2",
+      seurat_clusters == 3  ~ "CNT_1",
+      seurat_clusters == 4  ~ "DCT1_3",
+      seurat_clusters == 5  ~ "CNT_T",
+      seurat_clusters == 6  ~ "CNT_2",
+      seurat_clusters == 7  ~ "PC-CD",
+      seurat_clusters == 8  ~ "ICB_1",
+      seurat_clusters == 9  ~ "PC-IMCD_2",
+      seurat_clusters == 10 ~ "DCT1_4",
+      seurat_clusters == 11 ~ "ICA_1",
+      seurat_clusters == 12 ~ "URO_1",
+      seurat_clusters == 13 ~ "ICA_2",
+      seurat_clusters == 14 ~ "ICB_2",
+      seurat_clusters == 15 ~ "ICB_3",
+      seurat_clusters == 16 ~ "PC-IMCD_1",
+      seurat_clusters == 17 ~ "ICA_3",
+      seurat_clusters == 18 ~ "URO_2",
+      seurat_clusters == 19 ~ "Prolif",
+      .default = NA_character_
+    )
+  )
+
+# Extract the second UMAP coordinate
+SO_1$UMAP_2 <- Embeddings(SO_1, "umap")[, 2]
+
+# Subclassify proliferating nuclei based on UMAP position
+SO_1@meta.data <- SO_1@meta.data %>%
+  mutate(
+    class.distal = dplyr::case_when(
+      class.distal == "Prolif" & UMAP_2 < 3  ~ "CNT_Prolif",
+      class.distal == "Prolif" & UMAP_2 >= 3 ~ "DCT_Prolif",
+      .default = class.distal
+    )
+  )
+
+# Verify cell-type annotations
+table(SO_1$class.distal, useNA = "ifany")
+
+# ------------------------------------------------------------------
+# 2. Define cell type color palette
 # ------------------------------------------------------------------
 
 celltype_colors.1 <- c(
@@ -84,7 +134,7 @@ celltype_colors.1 <- c(
 
 
 # ------------------------------------------------------------------
-# 2. Set cluster order for the legend
+# 3. Set cluster order for the legend
 # ------------------------------------------------------------------
 
 SO_1$class_distal <- factor(
@@ -129,7 +179,7 @@ SO_1$class_distal <- factor(
 
 
 # ------------------------------------------------------------------
-# 3. Generate UMAP
+# 4. Generate UMAP
 # ------------------------------------------------------------------
 
 f1 <- DimPlot(
@@ -195,11 +245,48 @@ ggsave(here("Featureplot_Trpv5.tiff"), device = "tiff", plot = p5, width = 6, he
 ggsave(here("Featureplot_Hsd11b2.tiff"), device = "tiff", plot = p6, width = 6, height = 5, units = c("in"), dpi = 700, compression = 'lzw')
 
 # ============================================================================
-# Fig. 2C: major epithelial populations (Chen et al. canonical marker panel PMID: 31253652)
+# Fig. 2C: major epithelial populations based on Chen et al. canonical marker panel (PMID: 31253652)
 # ============================================================================
+# ------------------------------------------------------------------
+# 1. Create metadata column and annotate cell types
+# ------------------------------------------------------------------
+
+# Copy original Seurat cluster identities
+SO_1$class_Knepper_markers <- SO_1$seurat_clusters
+
+# Assign broad cell-type annotations based on original Seurat clusters
+SO_1@meta.data <- SO_1@meta.data %>%
+  mutate(
+    class_Knepper_markers = dplyr::case_when(
+      as.character(class_Knepper_markers) %in% c("0", "1", "2", "4", "10") ~ "DCT",
+      as.character(class_Knepper_markers) %in% c("3", "5", "6") ~ "CNT",
+      as.character(class_Knepper_markers) == "7" ~ "PC-CD",
+      as.character(class_Knepper_markers) %in% c("9", "16") ~ "PC-IMCD",
+      as.character(class_Knepper_markers) %in% c("11", "13", "17") ~ "ICA",
+      as.character(class_Knepper_markers) %in% c("8", "14", "15") ~ "ICB",
+      as.character(class_Knepper_markers) %in% c("12", "18") ~ "URO",
+      as.character(class_Knepper_markers) == "19" ~ "Prolif",
+      .default = NA_character_
+    )
+  )
+
+# Define cell-type order for visualization
+celltype_order <- c(
+  "DCT", "CNT", "PC-CD", "PC-IMCD",
+  "ICA", "ICB", "URO", "Prolif"
+)
+
+SO_1$class_Knepper_markers <- factor(
+  SO_1$class_Knepper_markers,
+  levels = celltype_order
+)
+
+# Verify cell-type annotations
+table(SO_1$class_Knepper_marke
+
 
 # ------------------------------------------------------------------
-# 1. Define cell-type color palette
+# 2. Define cell-type color palette
 # ------------------------------------------------------------------
 
 celltype_colors.2 <- c(
@@ -215,7 +302,7 @@ celltype_colors.2 <- c(
 
 
 # ------------------------------------------------------------------
-# 2. Generate UMAP
+# 3. Generate UMAP
 # ------------------------------------------------------------------
 
 f2 <- DimPlot(
@@ -240,7 +327,7 @@ f2
 
 
 # ------------------------------------------------------------------
-# 3. Export figure
+# 4. Export figure
 # ------------------------------------------------------------------
 
 ggsave(
