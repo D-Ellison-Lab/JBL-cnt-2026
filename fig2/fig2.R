@@ -46,7 +46,7 @@ SO_1$class_distal <- SO_1$seurat_clusters
 
 SO_1@meta.data <- SO_1@meta.data %>%
   mutate(
-    class.distal = dplyr::case_when(
+    class_distal = dplyr::case_when(
       seurat_clusters == 0  ~ "DCT1_1",
       seurat_clusters == 1  ~ "DCT2",
       seurat_clusters == 2  ~ "DCT1_2",
@@ -77,15 +77,15 @@ SO_1$UMAP_2 <- Embeddings(SO_1, "umap")[, 2]
 # Subclassify proliferating nuclei based on UMAP position
 SO_1@meta.data <- SO_1@meta.data %>%
   mutate(
-    class.distal = dplyr::case_when(
-      class.distal == "Prolif" & UMAP_2 < 3  ~ "CNT_Prolif",
-      class.distal == "Prolif" & UMAP_2 >= 3 ~ "DCT_Prolif",
-      .default = class.distal
+    class_distal = dplyr::case_when(
+      class_distal == "Prolif" & UMAP_2 < 3  ~ "CNT_Prolif",
+      class_distal == "Prolif" & UMAP_2 >= 3 ~ "DCT_Prolif",
+      .default = class_distal
     )
   )
 
 # Verify cell-type annotations
-table(SO_1$class.distal, useNA = "ifany")
+table(SO_1$class_distal, useNA = "ifany")
 
 # ------------------------------------------------------------------
 # 2. Define cell type color palette
@@ -282,7 +282,7 @@ SO_1$class_Knepper_markers <- factor(
 )
 
 # Verify cell-type annotations
-table(SO_1$class_Knepper_marke
+table(SO_1$class_Knepper_markers, useNA = "ifany")
 
 
 # ------------------------------------------------------------------

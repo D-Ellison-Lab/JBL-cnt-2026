@@ -15,6 +15,7 @@ library(dplyr)
 # Folder with the input data
 data_dir <- "."
 
+# Made by data_preparation/human_kpmp/09_build_human_confident_cnt_rds.R (run that first)
 human_cnt <- readRDS(file.path(data_dir, "data/human_atlas/human_confident_cnt.rds"))
 
 out_dir <- "."
@@ -390,7 +391,7 @@ write.csv(transfer_result, file.path(data_dir, "data/human_atlas/human_cnt_trans
 # Figure 5E: Similarity to mouse CNT1 and CNT2
 # ============================================================================
 
-# Smoothed transfer scores saved by fig-5e-prep-smooth
+# Smoothed transfer scores saved above
 transfer_scores_path <- file.path(data_dir, "data/human_atlas/human_cnt_transfer_scores.csv")
 transfer_scores <- read.csv(transfer_scores_path)
 
@@ -538,7 +539,7 @@ cnt2_score <- (cnt2_raw - median(cnt2_raw[cnt1_half_b])) /
               (median(cnt2_raw[cnt2_half_b]) - median(cnt2_raw[cnt1_half_b]))
 
 # Average over each nucleus and its 30 nearest neighbors (same neighbors as Figure 5E)
-cells <- rownames(transfer_scores)
+cells <- transfer_result$cell
 cnt1_score <- rowMeans(matrix(cnt1_score[cells][neighbor_index], nrow = nrow(neighbor_index)))
 cnt2_score <- rowMeans(matrix(cnt2_score[cells][neighbor_index], nrow = nrow(neighbor_index)))
 
@@ -561,7 +562,7 @@ write.csv(program_scores, file.path(data_dir, "data/human_atlas/human_cnt_progra
 box_low  <- 0.25   # "both scores between 0.25 and 0.75"
 box_high <- 0.75
 
-# Program scores, mixture-model calls and cloud centers saved by fig-5f-prep-scores and fig-5f-prep-gmm
+# Program scores saved above; mixture-model calls and cloud centers saved by fig5_F-G_mixture_model.py
 cnt_scores <- read.csv(file.path(data_dir, "data/human_atlas/human_cnt_program_scores.csv"))
 cnt_calls  <- read.csv(file.path(data_dir, "data/human_atlas/human_cnt_gmm_calls.csv"))
 cnt_clouds <- read.csv(file.path(data_dir, "data/human_atlas/human_cnt_gmm_clouds.csv"))

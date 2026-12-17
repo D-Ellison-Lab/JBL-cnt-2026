@@ -67,7 +67,8 @@ are run in that order.
 | Folder or file | What it makes | Used by |
 |---|---|---|
 | `snRNAseq_GEO_object.R` | cleaned CALB1-INTACT snRNA-seq object deposited in GEO | Figs. 2, 3, S3–S9 |
-| `xenium_sample1_distal_annotation.R`, `xenium_sample2_distal_annotation.R` | Xenium distal tubule subsets and annotations | Fig. 5A–C, S12–S16 |
+| `snRNAseq_prepare_from_GEO.R` | the GEO object with the column and cell names the other scripts use (run first) | Figs. 3E, 5D–I, S10, S11, S17–S21 |
+| `xenium_sample1_distal_annotation.R`, `xenium_sample2_distal_annotation.R` | Xenium distal tubule subsets and annotations, saved as the annotation CSV files in `fig5/data/` | Fig. 5A–C, S12–S16 |
 | `orthologs/` | mouse–human one-to-one ortholog table (Ensembl) | human analyses |
 | `mouse_cnt_cnmf_full_genes/` | full-gene cNMF of the 6,892 VEH CNT nuclei (K = 5) | Figs. 3E, 5, S17, S18, S21 |
 | `mouse_cnt_cnmf_xenium_genes/` | Xenium-gene cNMF (K = 6) and starCAT projection into both Xenium samples | S10, S11 |
@@ -82,7 +83,8 @@ Large data files (Seurat objects, count matrices, h5ad files) are not stored in 
 
 - CALB1-INTACT single-nucleus RNA-seq: GEO accession GSE358436
   (https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE358436).
-- Mouse kidney Xenium: publicly available dataset, reanalyzed (two male kidneys).
+- Mouse kidney Xenium: GEO accession GSE334656
+  (https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE334656), reanalyzed (two male kidneys).
 - Human kidney single-nucleus RNA-seq: KPMP Atlas v2, Kidney Precision Medicine Project
   (https://atlas.kpmp.org/).
 - Mouse whole-kidney single-nucleus RNA-seq: KPMP mouse atlas.

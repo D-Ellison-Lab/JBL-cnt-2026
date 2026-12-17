@@ -18,7 +18,7 @@ EXPERIMENT_NAME <- "CNT_Proj"
 processed_data_dir <- here("data")
 
 # Load the full DCT object containing the aligned object
-seu_obj <- readRDS(file.path(processed_data_dir, "04_CALB1_INTACT_Scored.rds"))
+seu_obj <- readRDS(file.path(processed_data_dir, "05_CALB1_INTACT_cNMF_Programs.rds"))
 
 # ============================================================================
 # cNMF, Xenium genes only: Clean Data

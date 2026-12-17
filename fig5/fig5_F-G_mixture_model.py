@@ -52,7 +52,7 @@ import numpy as np
 import pandas as pd
 from sklearn.mixture import GaussianMixture
 
-data_dir = r.data_dir
+data_dir = "."
 scores = pd.read_csv(data_dir + "/data/human_atlas/human_tal_dct1_program_scores.csv")
 X = scores[["tal_score", "dct1_score"]].to_numpy()
 
