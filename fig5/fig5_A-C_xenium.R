@@ -12,9 +12,7 @@
 # colleagues for the distal tubule https://github.com/usckrc/TAL_spatial_analysis
 #
 # Additional distal tubule cell-type annotations are provided in data/.
-# The optional prepare_distal_annotations.R script at the repository root
-# regenerates these annotation files from the original source objects.
-# Run this analysis from the repository root so data/ resolves correctly.
+# Run this analysis from the fig5 directory so data/ resolves correctly.
 #
 # Sample 2 (GSM10012817; Region 7) was processed using the same cortical cell-selection and 
 # spatial-neighbor analysis workflow as Sample 1 (GSM9792808; Region 1).
