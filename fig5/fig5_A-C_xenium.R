@@ -1,265 +1,225 @@
 # Figure 5A-C. Mouse Xenium spatial maps and heterotypic neighborhoods
-# Paper: https://doi.org/10.64898/2026.11.13.766571
+# Data: Previously published mouse kidney Xenium spatial transcriptomics
+# datasets from two male mice (Bahena-Lopez et al., JASN, 2026).
+# https://doi.org/10.1681/ASN.0000001290
+# GEO accession: GSE334656
+# https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE334656
 #
-# Data: reanalyzed public mouse kidney Xenium data (two male kidneys; sample 1 = Region 1, sample 2 = Region 7),
-# as the annotated .qs objects and cell-annotation CSVs made by the scripts in data_preparation/.
-
-library(dplyr)
+# Sample A: GSM9792808_xso_sample_a.rds
+# Sample B: GSM10012817_xso_083026_sample_b.rds
+#
+# Spatial mapping adapted from the TAL analysis by Jonathan W. Nelson and
+# colleagues for the distal tubule https://github.com/usckrc/TAL_spatial_analysis
+#
+# Additional distal tubule cell-type annotations are provided in data/.
+# The optional prepare_distal_annotations.R script at the repository root
+# regenerates these annotation files from the original source objects.
+# Run this analysis from the repository root so data/ resolves correctly.
+#
+# Sample 2 (GSM10012817; Region 7) was processed using the same cortical cell-selection and 
+# spatial-neighbor analysis workflow as Sample 1 (GSM9792808; Region 1).
+#
 library(Seurat)
-library(knitr)
+library(dplyr)
 library(ggplot2)
-library(here)
-library(paletteer)
-library(grDevices)
-library(tidyverse)
-library(tibble)
-library(ggrepel)
-library(gghighlight)
-library(ggpmisc)
-library(ggupset)
-library(RColorBrewer)
-library(viridis)
-library(qs)
-library(arrow)
-library(openxlsx)
-library(gplots)
-library(ggvenn)
-library(BPCells)
-library(presto)
-library(glmGamPoi)
-library(purrr)
-library(readr)
 library(sf)
 library(sp)
-library(ggnewscale)
-library(tidyr)
 library(dbscan)
 library(svglite)
 
-# ============================================================================
-# Setup: packages
-# ============================================================================
-
-options(future.globals.maxSize = 64 * 1024^3) # 55 GB
-getOption("future.globals.maxSize") #59055800320
-
-
-set.seed(12345)
-here()
 
 # ============================================================================
 # Setup
 # ============================================================================
 
-# Core project utilities
+set.seed(12345)
+data_dir <- "data"
+out_dir <- "figures"
+dir.create(out_dir, showWarnings = FALSE)
+dir.create(data_dir, showWarnings = FALSE)
 
-# Seurat / spatial plotting
-
-# Data manipulation
-
-# Spatial geometry
-
-# Plotting
-
-# Global chunk settings for reproducibility and sharing
-knitr::opts_chunk$set(
-  echo = TRUE,
-  warning = FALSE,
-  error = FALSE,
-  message = FALSE,
-  fig.align = "center"
+# Set to TRUE to download missing GEO files (9.76 GB in total).
+download_geo <- TRUE
+geo_files <- c(
+  GSM9792808  = "GSM9792808_xso_sample_a.rds",
+  GSM10012817 = "GSM10012817_xso_083026_sample_b.rds"
+)
+csv_files <- c(
+  Region1 = "region1_distal_annotation_JASN2026.csv",
+  Region7 = "region7_distal_annotation_JASN2026.csv",
+  ROI = "region1_cortical_selection_JASN2026.csv"
 )
 
-# ============================================================================
-# Load sample 1 (Region 1) and its annotations
-# ============================================================================
-
-XSO <- qread(here("region1_xenium_distance_spatial_JBL_annotated_regions.qs"))
-  
-df <- read.csv(here("region1_DISTAL4_May14.csv"))
-
-# Rename annotation column to match the metadata variable used throughout the script.
-df$class_jbl <- df$group
-df$group <- NULL
-
-# Move first column to row names so cell IDs match the Seurat object.
-rownames(df) <- df[[1]]
-df[[1]] <- NULL
-
-# Add TAL subtype annotation to Seurat metadata.
-XSO <- AddMetaData(XSO, metadata = df)
-
-# Cells without TAL subtype annotation are labeled as "other".
-XSO@meta.data$class_jbl[is.na(XSO@meta.data$class_jbl)] <- "other"
-
-# Optional diagnostic plots.
-DimPlot(XSO)
-DimPlot(XSO, group.by = "class_jbl")
-
-
-XSO@meta.data
-# ============================================================
-# Check region levels in metadata
-# ============================================================
-
-# Check class of region column
-class(XSO@meta.data$region)
-
-# See unique values
-unique(XSO@meta.data$region)
-
-# Count cells per region
-table(XSO@meta.data$region, useNA = "ifany")
-
-# ============================================================================
-# Colors
-# ============================================================================
-
-# ============================================================
-# Kidney region colors
-# ============================================================
-
-region_cols <- c(
-  "cortex"        = "#4CAF50",
-  "OSOM"          = "#00BFC4",
-  "ISOM"          = "#3F51B5",
-  "inner_medulla" = "#9C27B0",
-  "fat"           = "#F06292"
+# Validate the exact public files used for this reproduction.
+geo_bytes <- c(GSM9792808 = 5089791490, GSM10012817 = 4670428447)
+geo_sha256 <- c(
+  GSM9792808 = "b7e1974ce1be9733216af3fbb308a71c58d75cc09cdead9e3c253f3a0ba62966",
+  GSM10012817 = "5ef87bf0931ee5398b0b5d659adcf8e3027ce5b7c31f322a2fcfe554986e7f19"
 )
+if (!requireNamespace("digest", quietly = TRUE)) stop("Install the digest package.")
+
 
 # ============================================================================
-# Signed corticomedullary distance and Xenium segmentation polygons
+# Load GEO samples
 # ============================================================================
 
-# ============================================================
-# Signed corticomedullary distance
-# ============================================================
-# Distance convention:
-#
-# Negative:
-# - cortex
-# - OSOM
-# - ISOM
-#
-# Zero:
-# - manually selected ISOM-inner medulla junction
-#
-# Positive:
-# - inner_medulla
-#
-# Excluded:
-# - fat
-# ============================================================
+if (download_geo) {
+  options(timeout = max(86400, getOption("timeout")))
+  for (gsm in names(geo_files)) {
+    f <- geo_files[[gsm]]
+    dest <- file.path(data_dir, f)
+    if (file.exists(dest)) next
+    url <- paste0("https://ftp.ncbi.nlm.nih.gov/geo/samples/",
+                  sub("[0-9]{3}$", "nnn", gsm), "/", gsm, "/suppl/", f)
+    tmp <- paste0(dest, ".part")
+    stopifnot(download.file(url, tmp, mode = "wb") == 0)
+    if (file.info(tmp)$size != geo_bytes[[gsm]]) stop("Incomplete download: ", f)
+    stopifnot(file.rename(tmp, dest))
+  }
+}
 
-x_center <- 3320.59
-y_center <- 2731.66
-
-md <- XSO@meta.data %>%
-  rownames_to_column("cell_id")
-
-stopifnot(
-  all(c("x_centroid", "y_centroid", "region") %in% colnames(md))
-)
-
-md_sf <- md %>%
-  filter(!is.na(x_centroid), !is.na(y_centroid))
-
-XSO_sf <- st_as_sf(
-  md_sf,
-  coords = c("x_centroid", "y_centroid"),
-  crs = sf::NA_crs_
-)
-
-center_sf <- st_sfc(
-  st_point(c(x_center, y_center)),
-  crs = st_crs(XSO_sf)
-)
-
-XSO_sf$dist_from_center <- as.numeric(
-  st_distance(XSO_sf, center_sf)
-)
-
-XSO_sf <- XSO_sf %>%
-  mutate(
-    dist_cortex_to_im = case_when(
-      region %in% c("cortex", "OSOM", "ISOM") ~ -dist_from_center,
-      region %in% c("inner_medulla") ~ dist_from_center,
-      region == "fat" ~ NA_real_,
-      TRUE ~ NA_real_
-    )
+read_sample <- function(filename) {
+  path <- file.path(data_dir, filename)
+  gsm <- names(geo_files)[match(filename, geo_files)]
+  if (!file.exists(path)) stop("Missing ", path, ". Set download_geo to TRUE.")
+  if (file.info(path)$size != geo_bytes[[gsm]]) stop("Unexpected RDS file size: ", filename)
+  observed_sha256 <- digest::digest(file = path, algo = "sha256")
+  if (observed_sha256 != geo_sha256[[gsm]]) stop("RDS SHA-256 mismatch: ", filename)
+  obj <- readRDS(path)
+  if (!inherits(obj, "Seurat")) stop("Expected a Seurat object in ", path)
+  md <- obj[[]]
+  ids <- colnames(obj)
+  if (anyDuplicated(ids) || !identical(ids, rownames(md))) stop("Invalid RDS cell identifiers.")
+  fov <- obj@images[["fov"]]
+  has_segmentation <- !is.null(fov) && "segmentation" %in% names(fov@boundaries)
+  audit <- data.frame(
+    accession = gsm, file = filename, bytes = file.info(path)$size,
+    sha256 = observed_sha256, object_class = class(obj)[1],
+    features = nrow(obj), cells = ncol(obj), metadata_columns = ncol(md),
+    image_names = paste(names(obj@images), collapse = ";"),
+    segmentation = has_segmentation,
+    segmentation_polygons = if (has_segmentation) length(fov@boundaries[["segmentation"]]@polygons) else 0L
   )
+  print(audit)
+  print(names(md))
+  # These figures use metadata and segmentation only. Release expression assays
+  # and transcript molecules before loading the next multi-gigabyte RDS.
+  if (!is.null(fov) && "molecules" %in% slotNames(fov)) fov@molecules <- list()
+  result <- list(cell_ids = ids, metadata = md, fov = fov, audit = audit)
+  rm(obj, md, fov)
+  invisible(gc())
+  result
+}
 
-# Store unsigned distance
-XSO@meta.data$dist_from_center <- NA_real_
-
-XSO@meta.data[
-  XSO_sf$cell_id,
-  "dist_from_center"
-] <- XSO_sf$dist_from_center
-
-
-# Store signed distance
-XSO@meta.data$dist_cortex_to_im <- NA_real_
-
-XSO@meta.data[
-  XSO_sf$cell_id,
-  "dist_cortex_to_im"
-] <- XSO_sf$dist_cortex_to_im
+sample_A <- read_sample(geo_files[["GSM9792808"]])
+sample_B <- read_sample(geo_files[["GSM10012817"]])
+write.csv(rbind(sample_A$audit, sample_B$audit),
+          file.path(out_dir, "GEO_RDS_inspection.csv"), row.names = FALSE)
 
 
-# Optional old name for compatibility
-XSO@meta.data$dist_from_center2 <- XSO@meta.data$dist_cortex_to_im
+# ============================================================================
+# Identify Samples
+# ============================================================================
+
+check_columns <- function(d, required, label) {
+  missing <- setdiff(required, names(d))
+  if (length(missing)) stop(label, " is missing: ", paste(missing, collapse = ", "))
+}
+
+read_annotation <- function(key) {
+  f <- file.path(data_dir, csv_files[[key]])
+  d <- read.csv(f, check.names = FALSE, stringsAsFactors = FALSE,
+                colClasses = c(cell_id = "character"))
+  check_columns(d, c("cell_id", "distal_subclass", "region", "x_centroid", "y_centroid"), key)
+  if (!nrow(d) || anyNA(d$cell_id) || any(!nzchar(d$cell_id)) || anyDuplicated(d$cell_id))
+    stop("Missing or duplicated cell IDs in ", f)
+  d
+}
+
+ann_R1 <- read_annotation("Region1")
+ann_R7 <- read_annotation("Region7")
+check_columns(ann_R1, "group", "Region 1 map annotation")
+
+# Detect the assignment from complete ID matches, independent of row order.
+samples <- list(A = sample_A, B = sample_B)
+match_sample <- function(ann) {
+  vapply(samples, function(obj) all(ann$cell_id %in% obj$cell_ids), logical(1))
+}
+matches <- rbind(Region1 = match_sample(ann_R1), Region7 = match_sample(ann_R7))
+print(matches)
+if (!all(rowSums(matches) == 1L) || !all(colSums(matches) == 1L))
+  stop("No unique sample assignment. Check cell ID prefixes, filtering and sample labels.")
+
+SO_R1 <- samples[[which(matches["Region1", ])]]
+SO_R7 <- samples[[which(matches["Region7", ])]]
+rm(samples, sample_A, sample_B)
 
 
-# ============================================================
-# Signed distance bins
-# ============================================================
+# ============================================================================
+# Map annotation
+# ============================================================================         
+    
+# Assign map labels by cell ID. Unannotated cells remain in the background.
+df <- ann_R1[, c("cell_id", "group")]
+idx <- match(SO_R1$cell_ids, df$cell_id)
+distal_type <- as.character(df$group[idx])
+distal_type[is.na(distal_type) | distal_type %in% c("", "DOUBLET", "Doublet")] <- "other"
+distal_type[distal_type %in% c("PC-C", "PC-M")] <- "PC-CD"
 
-bin_width_um <- 500
-
-max_abs_dist <- ceiling(
-  max(abs(XSO@meta.data$dist_cortex_to_im), na.rm = TRUE) / bin_width_um
-) * bin_width_um
-
-dist_breaks <- seq(
-  -max_abs_dist,
-  max_abs_dist,
-  by = bin_width_um
+celltype_cols2 <- c(
+  "DCT1"  = "#5FAE8B",
+  "DCT2"  = "#C85C43",
+  "CNT1"  = "#56B4E9",
+  "CNTt"  = "#E4007C",
+  "CNT2"  = "#2962FF",
+  "PC-CD" = "#3A6380",
+  "ICA"   = "#B565A7",
+  "ICB"   = "#B8AA68",
+  "URO"   = "#8E7DBE",
+  "other" = "#D9D9D9"
 )
-
-XSO@meta.data$dist_bin_500um <- cut(
-  XSO@meta.data$dist_cortex_to_im,
-  breaks = dist_breaks,
-  include.lowest = TRUE,
-  right = FALSE
+unknown <- setdiff(unique(distal_type), names(celltype_cols2))
+if (length(unknown)) stop("Unexpected map labels: ", paste(unknown, collapse = ", "))
+if (all(distal_type == "other")) stop("No distal map labels found in Region 1.")
+map_meta <- data.frame(
+  cell_id = SO_R1$cell_ids,
+  distal_type = factor(distal_type, levels = names(celltype_cols2))
 )
+# Optional mask if the original map contained a subset of the GEO cells.
+if ("in_map" %in% names(ann_R1)) {
+  keep <- as.logical(ann_R1$in_map)
+  if (anyNA(keep) || !any(keep)) stop("Check the Region 1 in_map flag.")
+  map_meta <- map_meta[map_meta$cell_id %in% ann_R1$cell_id[keep], ]
+}
+print(table(map_meta$distal_type, useNA = "ifany"))
 
-summary(XSO@meta.data$dist_cortex_to_im)
 
-table(XSO@meta.data$dist_bin_500um, useNA = "ifany")
+# ============================================================================
+# Segmentation
+# ============================================================================
 
-
-# ============================================================
-# Extract Xenium segmentation polygons
-# ============================================================
-
-img <- XSO@images[["fov"]]
+img <- SO_R1$fov
+if (is.null(img) || is.null(img@boundaries[["segmentation"]]))
+  stop("The Region 1 RDS must contain fov/segmentation. Inspect its images and boundaries.")
 seg <- img@boundaries[["segmentation"]]
 polygons_list <- seg@polygons
-
-
-# ============================================================
-# Helper: convert polygon element to sfg geometry
-# ============================================================
+ids <- names(polygons_list)
+if (is.null(ids) || any(!nzchar(ids))) {
+  ids <- vapply(polygons_list, function(p) p@ID, character(1))
+}
+if (!length(ids) || anyNA(ids) || anyDuplicated(ids)) stop("Check segmentation cell IDs.")
+ix <- match(map_meta$cell_id, ids)
+if (anyNA(ix)) stop(sum(is.na(ix)), " mapped cells lack polygons. Verify the original map and cell IDs.")
+polygons_list <- polygons_list[ix]
 
 element_to_sfg <- function(elem) {
-  
+
   # Case 1: already a Polygon / Polygons from sp
   if (inherits(elem, "Polygons")) {
     sp_obj <- SpatialPolygons(list(elem))
     return(st_as_sfc(sp_obj)[[1]])
   }
-  
+
   if (inherits(elem, "Polygon")) {
     sp_obj <- SpatialPolygons(
       list(
@@ -268,76 +228,66 @@ element_to_sfg <- function(elem) {
     )
     return(st_as_sfc(sp_obj)[[1]])
   }
-  
+
   # Case 2: matrix / data.frame of coordinates
   if (is.matrix(elem) || is.data.frame(elem)) {
     df <- as.data.frame(elem)
     df <- df[, 1:2]
     colnames(df) <- c("x", "y")
-    
+
     if (!(df$x[1] == df$x[nrow(df)] && df$y[1] == df$y[nrow(df)])) {
       df <- rbind(df, df[1, ])
     }
-    
+
     return(st_polygon(list(as.matrix(df))))
   }
-  
+
   # Case 3: list of rings / polygon parts
   if (is.list(elem) && all(sapply(elem, function(x) is.matrix(x) || is.data.frame(x)))) {
     rings <- lapply(elem, function(x) {
       m <- as.matrix(as.data.frame(x)[, 1:2])
-      
+
       if (!(m[1, 1] == m[nrow(m), 1] && m[1, 2] == m[nrow(m), 2])) {
         m <- rbind(m, m[1, , drop = FALSE])
       }
-      
+
       m
     })
-    
+
     if (length(rings) == 1) {
       return(st_polygon(list(rings[[1]])))
     } else {
       return(st_multipolygon(list(rings)))
     }
   }
-  
+
   stop("Unknown polygon element type: ", class(elem)[1])
 }
 
-
-# ============================================================
-# Build sf object from all Xenium segmentation polygons
-# ============================================================
-
-geoms <- lapply(polygons_list, element_to_sfg)
-
+# Batch conversion preserves cell order and avoids excessive R stack use.
+if (all(vapply(polygons_list, inherits, logical(1), "Polygons"))) {
+  batches <- split(seq_along(polygons_list), ceiling(seq_along(polygons_list) / 1000))
+  geoms <- do.call(c, lapply(batches, function(i) {
+    st_as_sfc(SpatialPolygons(polygons_list[i]))
+  }))
+  # Confirm the batch conversion agrees with the original element conversion.
+  check_idx <- unique(round(seq(1, length(polygons_list), length.out = 25)))
+  stopifnot(all(vapply(check_idx, function(i) {
+    identical(geoms[[i]], element_to_sfg(polygons_list[[i]]))
+  }, logical(1))))
+} else {
+  geoms <- st_sfc(lapply(polygons_list, element_to_sfg), crs = sf::NA_crs_)
+}
 polys_sf <- st_sf(
-  cell_id = names(polygons_list),
+  cell_id = map_meta$cell_id,
+  distal_type = map_meta$distal_type,
   geometry = st_sfc(geoms, crs = sf::NA_crs_)
 )
 
-
-# ============================================================
-# Coordinate transformation helpers
-# ============================================================
-
+# Swap X and Y for every ring, then apply the original rotation.
 swap_xy <- function(sf_obj) {
-  geom <- st_geometry(sf_obj)
-  
-  swapped <- lapply(geom, function(g) {
-    coords <- st_coordinates(g)
-    
-    st_polygon(
-      list(
-        cbind(coords[, "Y"], coords[, "X"])
-      )
-    )
-  })
-  
-  st_set_geometry(
-    sf_obj,
-    st_sfc(swapped, crs = st_crs(sf_obj))
-  )
+  st_geometry(sf_obj) <- st_geometry(sf_obj) * matrix(c(0, 1, 1, 0), 2, 2)
+  sf_obj
 }
 
 rot <- function(a) {
@@ -348,374 +298,27 @@ rot <- function(a) {
   )
 }
 
-
-# ============================================================
-# Join metadata to polygon sf object
-# ============================================================
-
-meta <- XSO@meta.data %>%
-  rownames_to_column("cell_id")
-
-polys_sf <- polys_sf %>%
-  left_join(
-    meta %>%
-      select(
-        cell_id,
-        spatial,
-        class_jbl,
-        region,
-        dist_from_center,
-        dist_cortex_to_im,
-        dist_from_center2,
-        dist_bin_500um
-      ),
-    by = "cell_id"
-  )
-
-
-# ============================================================
-# Optional gene expression values
-# ============================================================
-
-expr <- FetchData(
-  XSO,
-  vars = c("Cldn10", "Cldn16", "Kcnj10", "Casr")
-) %>%
-  rownames_to_column("cell_id")
-
-poly_sf_matched <- polys_sf %>%
-  left_join(expr, by = "cell_id")
-
-
-# ============================================================
-# Transform coordinates for plotting
-# ============================================================
-
-poly_sf_swapped <- swap_xy(poly_sf_matched)
-
+poly_sf_swapped <- swap_xy(polys_sf)
 poly_sf_rot <- poly_sf_swapped
-
 st_geometry(poly_sf_rot) <- st_geometry(poly_sf_swapped) * rot(pi / 2)
+rm(polygons_list, geoms, polys_sf, poly_sf_swapped)
+invisible(gc())
 
-
-# ============================================================
-# Bottom signed distance scale objects
-# ============================================================
-
-# Keep the original x position.
-# This is the 0 point of the scale.
-x_center_t <- x_center
-
-# Get only the bottom y from the polygon bounding box.
-bbox <- st_bbox(poly_sf_rot)
-y_bottom <- bbox["ymin"]
-
-# Use the same x, but move the point to the bottom.
-x_bottom_t <- x_center_t
-y_bottom_t <- y_bottom
-
-# Distance scale settings.
-r_max <- 3000
-n <- 500
-
-# Continuous signed distance line:
-# negative values to the left of zero,
-# positive values to the right of zero.
-line_df <- tibble(
-  dist = seq(-r_max, r_max, length.out = n),
-  x = x_bottom_t + dist,
-  y = y_bottom_t
-)
-
-line_sf <- st_as_sf(
-  line_df,
-  coords = c("x", "y"),
-  crs = sf::NA_crs_
-)
-
-# Zero point
-bottom_sf <- st_as_sf(
-  tibble(
-    x = x_bottom_t,
-    y = y_bottom_t
-  ),
-  coords = c("x", "y"),
-  crs = sf::NA_crs_
-)
-
-# Tick marks / bin labels
-distance_ticks <- tibble(
-  dist = seq(-r_max, r_max, by = 500),
-  x = x_bottom_t + dist,
-  y = y_bottom_t,
-  label = dist
-)
 
 # ============================================================================
-# Prerequisite: distal annotation class.jbl2
+# Cortical Selection
 # ============================================================================
 
-# ============================================================
-# Add new distal annotation as class.jbl2
-# ============================================================
-
-df <- read.csv(here::here("region1_DISTAL3_May14.csv"),check.names = FALSE)
-
-# Check columns
-colnames(df)
-head(df)
-
-# Rename annotation column to a new metadata variable.
-# This keeps the original class_jbl intact.
-df$class.jbl2 <- df$group
-df$group <- NULL
-
-# Move first column to row names so cell IDs match the Seurat object.
-rownames(df) <- df[[1]]
-df[[1]] <- NULL
-
-# Keep only the new annotation column before adding to metadata.
-df <- df[, "class.jbl2", drop = FALSE]
-
-# Add new distal subtype annotation to Seurat metadata.
-XSO <- AddMetaData(
-  object = XSO,
-  metadata = df
-)
-
-# Cells without distal subtype annotation are labeled as "other".
-XSO@meta.data$class.jbl2[is.na(XSO@meta.data$class.jbl2)] <- "other"
-
-# ============================================================
-# Recode DOUBLET as other
-# ============================================================
-
-# Optional: keep the original imported annotation before recoding
-XSO@meta.data$class.jbl2_original <- XSO@meta.data$class.jbl2
-
-# Convert to character before recoding
-XSO@meta.data$class.jbl2 <- as.character(XSO@meta.data$class.jbl2)
-
-# Recode DOUBLET as other
-XSO@meta.data$class.jbl2[
-  XSO@meta.data$class.jbl2 == "DOUBLET"
-] <- "other"
-
-# ============================================================
-# Set factor order for plotting
-# ============================================================
-
-XSO@meta.data$class.jbl2 <- factor(
-  XSO@meta.data$class.jbl2,
-  levels = c(
-    "DCT1",
-    "DCT2",
-    "CNT1",
-    "CNTt",
-    "CNT2",
-    "PC-C",
-    "PC-M",
-    "ICA",
-    "ICB",
-    "URO",
-    "other"
-  )
-)
-
-# ============================================================
-# Check new annotation
-# ============================================================
-
-table(XSO@meta.data$class.jbl2, useNA = "ifany")
-
-levels(XSO@meta.data$class.jbl2)
-
-
-table(XSO@meta.data$class.jbl2_original, useNA = "ifany")
-table(XSO@meta.data$class.jbl2, useNA = "ifany")
-
-# ============================================================================
-# Prerequisite: join metadata to the polygons
-# ============================================================================
-
-# ============================================================
-# Join metadata to polygon sf object
-# ============================================================
-
-meta <- XSO@meta.data %>%
-  rownames_to_column("cell_id")
-
-polys_sf <- polys_sf %>%
-  select(cell_id, geometry) %>%
-  left_join(
-    meta %>%
-      select(
-        cell_id,
-        spatial,
-        class_jbl,
-        class.jbl2,
-        region,
-        dist_from_center,
-        dist_cortex_to_im,
-        dist_from_center2,
-        dist_bin_500um
-      ),
-    by = "cell_id"
-  )
-
-
-# ============================================================
-# Optional gene expression values
-# ============================================================
-
-expr <- FetchData(
-  XSO,
-  vars = c("Cldn10", "Cldn16", "Kcnj10", "Casr")
-) %>%
-  rownames_to_column("cell_id")
-
-poly_sf_matched <- polys_sf %>%
-  left_join(expr, by = "cell_id")
-
-
-# ============================================================
-# Transform coordinates for plotting
-# ============================================================
-
-poly_sf_swapped <- swap_xy(poly_sf_matched)
-
-poly_sf_rot <- poly_sf_swapped
-
-st_geometry(poly_sf_rot) <- st_geometry(poly_sf_swapped) * rot(pi / 2)
-
-# ============================================================================
-# Fig. 5A: spatial map of sample 1
-# ============================================================================
-
-celltype_cols2 <- c(
-  "DCT1"  = "#5FAE8B",  # muted teal-green
-  "DCT2"  = "#C85C43",  # brick red
-
-  "CNT1"  = "#56B4E9",  # bright sky blue
-  "CNTt"  = "#E4007C",  #"#7A3E9D",   #"#6A0DAD",  # vivid purple
-  "CNT2"  = "#2962FF",  # bright cyan-blue
-
-  "PC-C"  = "#3A6380",  # dark navy
-  "PC-M"  = "#3A6380",  # deep purple
-
-  "ICA"   = "#B565A7",   #"#F4A261",  # muted salmon/orange
-  "ICB"   = "#B8AA68",  # muted khaki-gold
-
-  "URO"   = "#8E7DBE",  # soft lavender
-  "other" = "#D9D9D9"
-)
-
-
-# ============================================================
-# Figure 1B. Distal cell type spatial map using class.jbl2
-# ============================================================
-
-f1 <- ggplot() +
-  geom_sf(
-    data = poly_sf_rot,
-    aes(fill = class.jbl2),
-    color = NA
-  ) +
-  scale_fill_manual(
-    values = celltype_cols2,
-    breaks = c(
-      "DCT1",
-      "DCT2",
-      "CNT1",
-      "CNTt",
-      "CNT2",
-      "PC-C",
-      "PC-M",
-      "ICA",
-      "ICB",
-      "URO",
-      "other"
-    ),
-    na.value = "#D0D0D0",
-    na.translate = FALSE,
-    name = "Distal cell type"
-  ) +
-  geom_sf(
-    data = line_sf,
-    aes(color = dist),
-    linewidth = 1.6
-  ) +
-  scale_color_gradient2(
-    low = "#2FA4A3",
-    mid = "white",
-    high = "#F2A51A",
-    midpoint = 0,
-    breaks = seq(-r_max, r_max, by = 1000),
-    limits = c(-r_max, r_max),
-    name = expression("Distance (" * mu * "m)")
-  ) +
-  geom_sf(
-    data = bottom_sf,
-    color = "red",
-    size = 5
-  ) +
-  geom_text(
-    data = distance_ticks,
-    aes(
-      x = x,
-      y = y_bottom_t - 120,
-      label = label
-    ),
-    size = 3,
-    angle = 45,
-    hjust = 1
-  ) +
-  guides(
-    fill = guide_legend(order = 1),
-    color = guide_colorbar(order = 2)
-  ) +
-  coord_sf(clip = "off") +
-  theme_void() +
-  theme(
-    legend.position = "right",
-    plot.margin = margin(10, 10, 45, 10)
-  )
-
-f1
-
-
-ggsave(
-  filename = here::here("Figure_1B_CellTypes_3CNT.png"),
-  plot = f1,
-  dpi = 600,
-  width = 8,
-  height = 6
-)
-
-
-#ggsave(filename = here::here("Figure_1B_CellTypes_3CNT_1200.png"), plot = f1, dpi = 1200, width = 8, height = 6, units = "in", bg = "white")
-
-# ============================================================================
-# Fig. 5A: outline of the cortical region enlarged in 5B
-# ============================================================================
-
-# ============================================================
-# Load rectangle exported from Xenium Explorer
-# ============================================================
-
-selection_df <- read_csv(
-  here("Vecinos_coordenates_paper_8.31.26.csv"),
-  skip = 2,
-  show_col_types = FALSE
-) %>%
-  as.data.frame()
-
-selection_df
-
-
-# ============================================================
-# Convert Xenium selection coordinates to polygon
-# ============================================================
+roi_file <- file.path(data_dir, csv_files[["ROI"]])
+header <- readLines(roi_file, n = 3, warn = FALSE)
+header <- gsub('[[:space:]"]', '', header)
+header_row <- which(vapply(strsplit(header, ",", fixed = TRUE),
+                           function(x) all(c("Selection", "X", "Y") %in% x), logical(1)))
+if (length(header_row) != 1L) stop("Expected Selection, X and Y in the first three lines.")
+selection_df <- read.csv(roi_file, skip = header_row - 1L)
+stopifnot(length(unique(selection_df$Selection)) == 1L, !anyNA(selection_df$Selection),
+          all(is.finite(selection_df$X)), all(is.finite(selection_df$Y)),
+          nrow(unique(selection_df[c("X", "Y")])) >= 3L)
 
 selection_mat <- as.matrix(selection_df[, c("X", "Y")])
 
@@ -732,144 +335,54 @@ selection_sf <- st_sf(
   )
 )
 
-selection_sf
-
-
-# ============================================================
-# Transform selection polygon to match poly_sf_rot
-# ============================================================
-
 selection_sf_swapped <- swap_xy(selection_sf)
 
 selection_sf_rot <- selection_sf_swapped
 st_geometry(selection_sf_rot) <- st_geometry(selection_sf_swapped) * rot(pi / 2)
+stopifnot(isTRUE(st_is_valid(selection_sf_rot)), as.numeric(st_area(selection_sf_rot)) > 0)
 
 
-# ============================================================
-# Identify cells inside the Xenium selection
-# ============================================================
 
-xso_centroids <- XSO@meta.data %>%
-  rownames_to_column("cell_id") %>%
-  filter(!is.na(x_centroid), !is.na(y_centroid))
-
-xso_centroids_sf <- st_as_sf(
-  xso_centroids,
-  coords = c("x_centroid", "y_centroid"),
-  crs = sf::NA_crs_
-)
-
-inside_selection <- st_within(
-  xso_centroids_sf,
-  selection_sf,
-  sparse = FALSE
-)[, 1]
-
-selected_cell_ids <- xso_centroids_sf$cell_id[inside_selection]
-
-length(selected_cell_ids)
-
-
-# ============================================================
-# Distal cell type map + highlighted rectangle
-# ============================================================
+# ============================================================================
+# Figure 5A
+# ============================================================================
+                           
 f_distal_box <- ggplot() +
-  
   geom_sf(
     data = poly_sf_rot,
-    aes(fill = class.jbl2),
+    aes(fill = distal_type),
     color = NA
   ) +
-  
   scale_fill_manual(
     values = celltype_cols2,
-    breaks = c(
-      "DCT1", "DCT2", "CNT1", "CNTt", "CNT2",
-      "PC-C", "PC-M", "ICA", "ICB", "URO", "other"
-    ),
+    breaks = names(celltype_cols2),
     na.value = "#D0D0D0",
     na.translate = FALSE,
     name = "Distal cell type"
   ) +
-  
-  geom_sf(
-    data = line_sf,
-    aes(color = dist),
-    linewidth = 1.6
-  ) +
-  
-  scale_color_gradient2(
-    low = "#2FA4A3",
-    mid = "white",
-    high = "#F2A51A",
-    midpoint = 0,
-    breaks = seq(-r_max, r_max, by = 1000),
-    limits = c(-r_max, r_max),
-    name = expression("Distance (" * mu * "m)")
-  ) +
-  
-  geom_sf(
-    data = bottom_sf,
-    color = "red",
-    size = 5
-  ) +
-  
-  geom_text(
-    data = distance_ticks,
-    aes(
-      x = x,
-      y = y_bottom_t - 120,
-      label = label
-    ),
-    size = 3,
-    angle = 45,
-    hjust = 1
-  ) +
-  
-  # Rectangle outline only
   geom_sf(
     data = selection_sf_rot,
     fill = NA,
-    color = "black",
+    color = "#00AFAF",
     linewidth = 1.0
   ) +
-  
-  guides(
-    fill = guide_legend(order = 1),
-    color = guide_colorbar(order = 2)
-  ) +
-  
   coord_sf(clip = "off") +
   theme_void() +
-  theme(
-    legend.position = "right",
-    plot.margin = margin(10, 10, 45, 10)
-  )
+  theme(legend.position = "right")
 
-f_distal_box
-
-
+print(f_distal_box)
 ggsave(
-  filename = here::here("Figure_1B_CellTypes_3CNT_box.png"),
+  filename = file.path(out_dir, "Figure_5A_distal_map.png"),
   plot = f_distal_box,
-  dpi = 600,
-  width = 8,
-  height = 6
+  dpi = 600, width = 8, height = 6, units = "in", bg = "white"
 )
 
-# ============================================================================
-# Fig. 5B (right): regional zoom with intercalated cells
-# ============================================================================
 
-# ============================================================
-# Figure 1C. Single distal regional zoom from selected rectangle
-# ============================================================
-# Required objects already created:
-# - poly_sf_rot
-# - selection_sf_rot
-# - celltype_cols2
-# ============================================================
 
+# ============================================================================
+# Figure 5B, right panel
+# ============================================================================
+                           
 # Identify polygons intersecting the selected rectangle
 in_zoom <- st_intersects(
   poly_sf_rot,
@@ -878,59 +391,26 @@ in_zoom <- st_intersects(
 )[, 1]
 
 poly_sf_rot_zoom <- poly_sf_rot[in_zoom, ]
-
-nrow(poly_sf_rot_zoom)
-
-
-# ============================================================
-# Bounding box for zoom panel
-# ============================================================
-
+if (!nrow(poly_sf_rot_zoom)) stop("The selection does not overlap the Region 1 segmentation.")
 zoom_bbox <- st_bbox(selection_sf_rot)
 
-pad_x <- 20
-pad_y <- 20
-
-
-# ============================================================
-# Figure 1C. Distal regional zoom
-# ============================================================
-
-# ============================================================
-# Figure 1C. Distal regional zoom
-# ============================================================
-
-zoom_bbox <- st_bbox(selection_sf_rot)
-
-fig1C_zoom <- ggplot() +
+fig5B_right <- ggplot() +
 
   geom_sf(
     data = poly_sf_rot_zoom,
-    aes(fill = class.jbl2),
+    aes(fill = distal_type),
     color = NA
   ) +
 
   scale_fill_manual(
     values = celltype_cols2,
-    breaks = c(
-      "DCT1",
-      "DCT2",
-      "CNT1",
-      "CNTt",
-      "CNT2",
-      "PC-C",
-      "PC-M",
-      "ICA",
-      "ICB",
-      "URO",
-      "other"
-    ),
+    breaks = names(celltype_cols2),
     na.value = "#D0D0D0",
     na.translate = FALSE,
     name = "Distal cell type"
   ) +
 
-  # Blue outline of selected region
+  # Teal outline of selected region
   geom_sf(
     data = selection_sf_rot,
     fill = NA,
@@ -953,72 +433,52 @@ fig1C_zoom <- ggplot() +
   theme_void() +
 
   theme(
-    legend.position = "right"
+    legend.position = "none"
   )
 
-fig1C_zoom
-
+print(fig5B_right)
 
 ggsave(
-  filename = here::here("Figure_1C_distal_zoom.png"),
-  plot = fig1C_zoom,
+  filename = file.path(out_dir, "Figure_5B_right_with_IC.png"),
+  plot = fig5B_right,
   dpi = 600,
   width = 6,
-  height = 4,
+  height = 3,
   units = "in",
   bg = "white"
 )
 
-# ============================================================================
-# Fig. 5B (left): regional zoom without intercalated cells
-# ============================================================================
 
-# ============================================================
-# Recode ICA and ICB as "other" for plotting
-# ============================================================
-
+# ============================================================================
+# Figure 5B, left panel
+# ============================================================================
 poly_sf_rot_zoom_noIC <- poly_sf_rot_zoom %>%
   mutate(
-    class.jbl2_plot = as.character(class.jbl2),
-    class.jbl2_plot = ifelse(
-      class.jbl2_plot %in% c("ICA", "ICB"),
+    distal_type_plot = as.character(distal_type),
+    distal_type_plot = ifelse(
+      distal_type_plot %in% c("ICA", "ICB"),
       "other",
-      class.jbl2_plot
+      distal_type_plot
     )
   )
 
-
-# ============================================================
-# Figure 1C. Distal regional zoom without ICA / ICB
-# ============================================================
-
-fig1C_zoom_noIC <- ggplot() +
+fig5B_left <- ggplot() +
 
   geom_sf(
     data = poly_sf_rot_zoom_noIC,
-    aes(fill = class.jbl2_plot),
+    aes(fill = distal_type_plot),
     color = NA
   ) +
 
   scale_fill_manual(
     values = celltype_cols2,
-    breaks = c(
-      "DCT1",
-      "DCT2",
-      "CNT1",
-      "CNTt",
-      "CNT2",
-      "PC-C",
-      "PC-M",
-      "URO",
-      "other"
-    ),
+    breaks = names(celltype_cols2),
     na.value = "#D0D0D0",
     na.translate = FALSE,
     name = "Distal cell type"
   ) +
 
-  # Blue outline
+  # Teal outline
   geom_sf(
     data = selection_sf_rot,
     fill = NA,
@@ -1041,123 +501,64 @@ fig1C_zoom_noIC <- ggplot() +
   theme_void() +
 
   theme(
-    legend.position = "right"
+    legend.position = "none"
   )
 
-fig1C_zoom_noIC
+print(fig5B_left)
 
 ggsave(
-  filename = here::here("Figure_1C_distal_zoom_noICA_ICB.png"),
-  plot = fig1C_zoom_noIC,
+  filename = file.path(out_dir, "Figure_5B_left_without_IC.png"),
+  plot = fig5B_left,
   dpi = 600,
   width = 6,
-  height = 4,
+  height = 3,
   units = "in",
   bg = "white"
 )
 
 # ============================================================================
-# Setup: packages
+# Cell annotations
 # ============================================================================
 
-options(future.globals.maxSize = 64 * 1024^3) # 55 GB
-getOption("future.globals.maxSize") #59055800320
+# Use the original subclass labels for 5C. Never infer them from the map colors.
+prepare_cells <- function(obj, ann, region_name, source_col) {
+  md <- obj$metadata
+  idx <- match(ann$cell_id, rownames(md))
+  if (anyNA(idx)) stop("Unmatched cells in ", region_name)
+  md <- md[idx, , drop = FALSE]
+  if ("distal_subclass" %in% names(ann)) {
+    label <- ann$distal_subclass
+  } else if (source_col %in% names(md)) {
+    label <- md[[source_col]]
+  } else {
+    stop("Add distal_subclass to ", region_name, " using the original ", source_col, " labels.")
+  }
 
+  # The original region mask defines cortex. Never derive it from the zoom.
+  for (v in c("region", "x_centroid", "y_centroid")) {
+    if (v %in% names(ann)) {
+      if (v != "region" && v %in% names(md)) {
+        delta <- abs(ann[[v]] - md[[v]])
+        if (any(delta > 0.01, na.rm = TRUE))
+          stop("Centroid mismatch in ", region_name, ". Check IDs and units (micrometers).")
+      }
+      md[[v]] <- ann[[v]]
+    }
+    if (!v %in% names(md)) stop("Missing ", v, " in ", region_name, ". Add it to the annotation CSV.")
+  }
+  md$subclass.CNT <- as.character(label)
+  md$subclass.CNT[md$subclass.CNT == "" & !is.na(md$subclass.CNT)] <- NA_character_
+  if (region_name == "Region7") {
+    md$subclass.CNT[md$subclass.CNT %in% "CD"] <- "PC-CD"
+  } else {
+    md$subclass.CNT[md$subclass.CNT %in% c("PC-C", "PC-M")] <- "PC-CD"
+  }
+  md$subclass.CNT[toupper(md$subclass.CNT) %in% "DOUBLET"] <- "Doublet"
+  md[, c("region", "x_centroid", "y_centroid", "subclass.CNT"), drop = FALSE]
+}
 
-set.seed(12345)
-here()
-
-# ============================================================================
-# Load both samples and harmonize cell-type labels
-# ============================================================================
-
-# ==========================================
-# 1. CARGAR LAS DOS MUESTRAS
-# ==========================================
-
-SO_R7 <- qread(
-  "region7_xenium_distance_spatial_JBL_DISTAL_october.13.2026.qs"
-)
-
-SO_R1 <- qread(
-  "region1_xenium_distance_spatial_JBL_DISTAL_MAY14.2026.qs"
-)
-
-# ==========================================
-# 2. REVISAR INFORMACIÓN GENERAL
-# ==========================================
-
-cat("\n========== REGION 7 ==========\n")
-
-print(dim(SO_R7))
-print(Assays(SO_R7))
-print(DefaultAssay(SO_R7))
-print(colnames(SO_R7@meta.data))
-print(head(SO_R7@meta.data, 3))
-
-cat("\n========== REGION 1 ==========\n")
-
-print(dim(SO_R1))
-print(Assays(SO_R1))
-print(DefaultAssay(SO_R1))
-print(colnames(SO_R1@meta.data))
-print(head(SO_R1@meta.data, 3))
-
-# ==========================================
-# 3. COMPARAR GENES
-# ==========================================
-
-cat("\nGenes compartidos:\n")
-print(length(intersect(rownames(SO_R7), rownames(SO_R1))))
-
-cat("\nGenes exclusivos Region 7:\n")
-print(length(setdiff(rownames(SO_R7), rownames(SO_R1))))
-
-cat("\nGenes exclusivos Region 1:\n")
-print(length(setdiff(rownames(SO_R1), rownames(SO_R7))))
-
-
-DimPlot(SO_R1)
-DimPlot(SO_R7)
-DimPlot(SO_R1, group.by = "subclass.distal.l3", split.by = "region")
-DimPlot(SO_R7, group.by = "subclass3.distal", split.by = "region")
-
-
-# ============================================================
-# UNIFICAR ANOTACIONES CELULARES
-# REGION 7 + REGION 1
-# Nueva columna: subclass.CNT
-# ============================================================
-
-# -----------------------------
-# REGION 7
-# -----------------------------
-
-SO_R7$subclass.CNT <- as.character(
-  SO_R7$subclass3.distal
-)
-
-SO_R7$subclass.CNT[
-  SO_R7$subclass.CNT == "CD"
-] <- "PC-CD"
-
-
-# -----------------------------
-# REGION 1
-# -----------------------------
-
-SO_R1$subclass.CNT <- as.character(
-  SO_R1$subclass.distal.l3
-)
-
-SO_R1$subclass.CNT[
-  SO_R1$subclass.CNT %in% c("PC-C", "PC-M")
-] <- "PC-CD"
-
-
-# -----------------------------
-# ORDEN COMÚN DE CELL TYPES
-# -----------------------------
+md_R1 <- prepare_cells(SO_R1, ann_R1, "Region1", "subclass.distal.l3")
+md_R7 <- prepare_cells(SO_R7, ann_R7, "Region7", "subclass3.distal")
 
 celltype_order <- c(
   "DCT1",
@@ -1171,81 +572,28 @@ celltype_order <- c(
   "ICB",
   "Doublet"
 )
-
-# Uniformar mayúsculas de Doublet
-SO_R7$subclass.CNT[
-  toupper(SO_R7$subclass.CNT) == "DOUBLET"
-] <- "Doublet"
-
-SO_R1$subclass.CNT[
-  toupper(SO_R1$subclass.CNT) == "DOUBLET"
-] <- "Doublet"
-
-# Comprobar que no haya etiquetas inesperadas
 stopifnot(
-  all(na.omit(SO_R7$subclass.CNT) %in% celltype_order),
-  all(na.omit(SO_R1$subclass.CNT) %in% celltype_order)
-)
+  all(na.omit(md_R7$subclass.CNT) %in% celltype_order),
+  all(na.omit(md_R1$subclass.CNT) %in% celltype_order)
+)                           
 
-# Convertir a factores con el mismo orden
-SO_R7$subclass.CNT <- factor(
-  SO_R7$subclass.CNT,
-  levels = celltype_order
-)
-
-SO_R1$subclass.CNT <- factor(
-  SO_R1$subclass.CNT,
-  levels = celltype_order
-)
-
-# -----------------------------
-# IDENTIFICADOR DE MUESTRA
-# -----------------------------
-
-SO_R7$sample_id <- "Region7"
-SO_R1$sample_id <- "Region1"
-
-# -----------------------------
-# VERIFICAR RESULTADO
-# -----------------------------
-
-cat("\n===== REGION 7 =====\n")
-print(table(SO_R7$subclass.CNT, useNA = "ifany"))
-
-cat("\n===== REGION 1 =====\n")
-print(table(SO_R1$subclass.CNT, useNA = "ifany"))
-
-
-DimPlot(SO_R1, group.by = "subclass.CNT", split.by = "region")
-DimPlot(SO_R7, group.by = "subclass.CNT", split.by = "region")
 
 # ============================================================================
-# Fig. 5C (part 1): heterotypic neighbors within 20 um, cortical DCT2, CNT1, CNTT, CNT2, PC-CD
-# ============================================================================
-
-# ============================================================
-# 1. PARAMETERS
-# ============================================================
-
+# Cortical cells
+# ============================================================================                           
 cell_types <- c(
   "DCT2", "CNT1", "CNTt", "CNT2", "PC-CD"
 )
 
 radius_um <- 20
 
-# ============================================================
-# 2. EXTRACT SPATIAL DATA
-# ============================================================
-
-get_spatial_cells <- function(obj, sample_name) {
-
-  df <- obj[[]]
+get_spatial_cells <- function(df, sample_name) {
 
   df$cell_id <- rownames(df)
   df$celltype <- as.character(df$subclass.CNT)
 
   df <- df %>%
-    filter(
+    dplyr::filter(
       region == "cortex",
       celltype %in% cell_types,
       is.finite(x_centroid),
@@ -1260,16 +608,19 @@ get_spatial_cells <- function(obj, sample_name) {
   df
 }
 
-spatial_R1 <- get_spatial_cells(SO_R1, "Region1")
-spatial_R7 <- get_spatial_cells(SO_R7, "Region7")
+spatial_R1 <- get_spatial_cells(md_R1, "Region1")
+spatial_R7 <- get_spatial_cells(md_R7, "Region7")
 
 print(table(spatial_R1$celltype))
 print(table(spatial_R7$celltype))
 
-# ============================================================
-# 3. COMPUTE HETEROTYPIC NEIGHBOR MATRIX
-# ============================================================
+stopifnot(all(spatial_R1$region == "cortex"), all(spatial_R7$region == "cortex"))
 
+
+# ============================================================================
+# Neighbor matrix
+# ============================================================================
+                           
 calculate_neighbors <- function(df, radius_um) {
 
   coords <- as.matrix(
@@ -1342,9 +693,10 @@ calculate_neighbors <- function(df, radius_um) {
   )
 }
 
-# ============================================================
-# 4. CALCULATE EACH BIOLOGICAL REPLICATE
-# ============================================================
+
+# ============================================================================
+# Replicates
+# ============================================================================   
 
 neighbors_R1 <- calculate_neighbors(
   spatial_R1,
@@ -1355,10 +707,6 @@ neighbors_R7 <- calculate_neighbors(
   spatial_R7,
   radius_um
 )
-
-# ============================================================
-# 5. EQUAL-WEIGHT COMBINED MATRIX
-# ============================================================
 
 matrix_R1 <- neighbors_R1$fractions
 matrix_R7 <- neighbors_R7$fractions
@@ -1383,58 +731,13 @@ print(data.frame(
   Region1 = neighbors_R1$totals,
   Region7 = neighbors_R7$totals
 ))
+stopifnot(isSymmetric(neighbors_R1$counts), isSymmetric(neighbors_R7$counts))
 
 
-# ============================================================
-# VERIFY CORTEX-ONLY SPATIAL ANALYSIS
-# ============================================================
-
-spatial_R1 <- get_spatial_cells(SO_R1, "Region1")
-spatial_R7 <- get_spatial_cells(SO_R7, "Region7")
-
-# Confirm all selected cells are cortical
-stopifnot(
-  all(spatial_R1$region == "cortex"),
-  all(spatial_R7$region == "cortex")
-)
-
-# Number of cells by sample
-cat("\n===== REGION 1 =====\n")
-print(table(spatial_R1$region, spatial_R1$celltype))
-
-cat("\n===== REGION 7 =====\n")
-print(table(spatial_R7$region, spatial_R7$celltype))
 
 # ============================================================================
-# Fig. 5C (part 2): neighbor heatmaps; the combined heatmap is Fig. 5C (per-sample heatmaps are Fig. S14A)
-# ============================================================================
-
-# ============================================================
-# SPATIAL NEIGHBOR HEATMAPS
-# Region1, Region7 and Combined Biological Replicates
-#
-# X axis: DCT2 -> CNT1 -> CNTt -> CNT2 -> PC-CD
-# Y axis: DCT2 (bottom) -> PC-CD (top)
-#
-# Export: SVG vectorial
-# ============================================================
-
-
-# ============================================================
-# 1. CELL TYPE ORDER
-# ============================================================
-
-cell_types <- c(
-  "DCT2",
-  "CNT1",
-  "CNTt",
-  "CNT2",
-  "PC-CD"
-)
-
-# ============================================================
-# 2. HEATMAP FUNCTION
-# ============================================================
+# Heatmap
+# ============================================================================   
 
 plot_neighbor_matrix <- function(mat, title) {
 
@@ -1517,6 +820,7 @@ plot_neighbor_matrix <- function(mat, title) {
 
     scale_y_discrete(
       limits = cell_types,
+      labels = c("DCT2", "CNT1", "CNTt", "CNT2", "CCD"),
       drop = FALSE
     ) +
 
@@ -1566,11 +870,12 @@ plot_neighbor_matrix <- function(mat, title) {
     )
 
   return(p)
-}
+}                           
 
-# ============================================================
-# 3. GENERATE ALL THREE HEATMAPS
-# ============================================================
+                           
+# ============================================================================
+# Export Heatmap Figure 5C
+# ============================================================================   
 
 p_neighbors_R1 <- plot_neighbor_matrix(
   matrix_R1,
@@ -1584,79 +889,39 @@ p_neighbors_R7 <- plot_neighbor_matrix(
 
 p_neighbors_combined <- plot_neighbor_matrix(
   matrix_combined,
-  "Combined biological replicates - Spatial adjacency"
+  "Spatial adjacency of cortical distal tubule cell types"
 )
-
-# ============================================================
-# 4. DISPLAY
-# ============================================================
-
-print(p_neighbors_R1)
-
-print(p_neighbors_R7)
-
-print(p_neighbors_combined)
-
-# ============================================================
-# 5. VERIFY CNT2 ROW
-# ============================================================
-
-cat("\n===== CNT2 row - Region1 =====\n")
-
-print(
-  round(matrix_R1["CNT2", cell_types] * 100, 1)
-)
-
-cat("\n===== CNT2 row - Region7 =====\n")
-
-print(
-  round(matrix_R7["CNT2", cell_types] * 100, 1)
-)
-
-cat("\n===== CNT2 row - Combined =====\n")
-
-print(
-  round(matrix_combined["CNT2", cell_types] * 100, 1)
-)
-
-# ============================================================
-# 6. EXPORT ALL THREE HEATMAPS AS SVG
-# ============================================================
-
-# Install svglite if needed
 
 plots <- list(
-  Region1 = p_neighbors_R1,
-  Region7 = p_neighbors_R7,
-  Combined = p_neighbors_combined
+  Figure_5C_combined = p_neighbors_combined,
+  Figure_S14A_region1 = p_neighbors_R1,
+  Figure_S14A_region7 = p_neighbors_R7
 )
-
 for (nm in names(plots)) {
-
+  print(plots[[nm]])
   ggsave(
-    filename = paste0(nm, "_Spatial_Adjacency.svg"),
+    filename = file.path(out_dir, paste0(nm, "_spatial_adjacency.svg")),
     plot = plots[[nm]],
     device = svglite::svglite,
-    width = 4,
-    height = 3,
-    units = "in",
-    bg = "white"
+    width = 7, height = 5, units = "in", bg = "white"
   )
-
 }
 
-# ============================================================
-# 7. CONFIRM OUTPUT LOCATION
-# ============================================================
+saveRDS(list(Region1 = neighbors_R1, Region7 = neighbors_R7,
+             combined = matrix_combined, sample_matches = matches),
+        file.path(out_dir, "Figure_5C_adjacency_results.rds"))
 
-cat("\n========================================\n")
-cat("ALL SVG FILES EXPORTED SUCCESSFULLY\n")
-cat("========================================\n")
+# Record geometry diagnostics without changing original segmentation.
+validity <- st_is_valid(poly_sf_rot, reason = TRUE)
+invalid <- validity != "Valid Geometry"
+write.csv(data.frame(cell_id = poly_sf_rot$cell_id[invalid], reason = validity[invalid]),
+          file.path(out_dir, "segmentation_diagnostics.csv"), row.names = FALSE)
+cat("Mapped polygons:", nrow(poly_sf_rot), "\n")
+cat("Invalid polygons retained from the source:", sum(invalid), "\n")
+cat("Polygons intersecting the selected region:", nrow(poly_sf_rot_zoom), "\n")
+cat("Selection area (square micrometers):", as.numeric(st_area(selection_sf_rot)), "\n")
+stopifnot(all(abs(rowSums(matrix_R1, na.rm = TRUE) - 1) < 1e-12),
+          all(abs(rowSums(matrix_R7, na.rm = TRUE) - 1) < 1e-12))
+writeLines(capture.output(sessionInfo()), file.path(out_dir, "sessionInfo.txt"))
 
-cat("Output directory:\n")
-cat(getwd(), "\n")
-
-cat("\nFiles:\n")
-cat("Region1_Spatial_Adjacency.svg\n")
-cat("Region7_Spatial_Adjacency.svg\n")
-cat("Combined_Spatial_Adjacency.svg\n")
+                           
