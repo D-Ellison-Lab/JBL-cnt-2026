@@ -2,9 +2,9 @@
 # Paper: https://doi.org/10.64898/2026.11.13.766571
 #
 # Data: KPMP Atlas v2 human snRNA-seq, healthy reference nuclei (data_preparation/human_kpmp/01_extract_healthy_distal.py)
-# and the confident human CNT states (per_nucleus_scores.csv, data_preparation/human_kpmp/08_confident_cnt.R).
+# and the human CNT mixture-model groups of Fig. 5F (human_per_nucleus_call_final.csv, supplemental/figS17/figS17_A_C_D.R; run that first).
 # Panel A = KPMP labels (DCT2, CNT, CNT-PC, CCD-PC), relative-to-gene-max version of the first section.
-# Panel B = confident CNT states (DCT2, CNT1, CNTt, CNT2, CCD-PC): the second section computes the dot plot table,
+# Panel B = mixture-model CNT groups (DCT2, CNT1, CNTt, CNT2, CCD-PC): the second section computes the dot plot table,
 # the third section draws the relative-to-gene-max panel from it.
 # Average expression and percent expressed come from Seurat DotPlot; color = average expression / the gene's highest group.
 
@@ -77,15 +77,15 @@ n_grp <- table(so$group); n_donor <- tapply(obs$donor_id[match(colnames(so), obs
 cat("groups (nuclei / donors):", paste0(names(n_grp), " ", n_grp, " / ", n_donor, collapse = "; "), "\ndone\n")
 
 # ============================================================================
-# Supplemental Figure 20B, step 1: dot plot table for the confident CNT states
+# Supplemental Figure 20B, step 1: dot plot table for the mixture-model CNT groups
 # ============================================================================
 
 # Human Ca2+ / Na+-K+-water dot plot extended to the neighboring segments:
-# DCT2 -> CNT1 -> CNT1/CNT2 intermediate -> CNT2 -> CCD-PC (collecting duct principal cells).
-# CNT groups: the 12,559 confident human CNT nuclei and their cluster-level states.
+# DCT2 -> CNT1 -> CNTt -> CNT2 -> CCD-PC (collecting duct principal cells).
+# CNT groups: the mixture-model groups of the 12,559 human CNT nuclei, same as Fig. 5F; uncertain nuclei are left out.
 # DCT2 and CCD-PC: all healthy-reference nuclei with that KPMP SubclassLevel3 label.
 out <- "results/human_atlas_CNT/confident_cnt_figures/figures"
-sc  <- read.csv("results/human_atlas_CNT/confident_cnt_figures/tables/per_nucleus_scores.csv")
+calls <- read.csv("results/human_cntt_discovery/human_per_nucleus_call_final.csv")
 obs <- read.csv("data/human_atlas/healthy_distal_obs.csv")
 
 X <- Matrix::readMM("data/human_atlas/healthy_distal_counts.mtx"); X <- as(X, "CsparseMatrix")
@@ -94,11 +94,13 @@ keep <- !duplicated(g); X <- X[keep, ]; rownames(X) <- g[keep]; colnames(X) <- c
 stopifnot(identical(obs$cell, cells))
 
 # ---------------- groups ----------------
-cnt <- sc %>% filter(state != "unassigned") %>% transmute(cell, group = state)
+call_to_group <- c("CNT1-like" = "CNT1", "both (CNTt)" = "CNTt", "CNT2-like" = "CNT2")
+cnt <- calls %>% filter(call != "uncertain") %>% transmute(cell, group = unname(call_to_group[call]))
+stopifnot(!anyNA(cnt$group))
 nb  <- obs %>% filter(SubclassLevel3 %in% c("DCT2", "CCD-PC")) %>% transmute(cell, group = SubclassLevel3)
 stopifnot(!any(nb$cell %in% cnt$cell))
 grp <- bind_rows(cnt, nb)
-grp_levels <- c("DCT2", "CNT1", "CNT1/CNT2 intermediate", "CNT2", "CCD-PC")
+grp_levels <- c("DCT2", "CNT1", "CNTt", "CNT2", "CCD-PC")
 grp$group <- factor(grp$group, grp_levels)
 
 so <- CreateSeuratObject(X[, grp$cell], meta.data = data.frame(grp, row.names = grp$cell)); rm(X); invisible(gc())
@@ -114,7 +116,7 @@ dp <- DotPlot(so, features = intersect(all_genes, rownames(so)), group.by = "gro
 dp$gene <- factor(as.character(dp$features.plot), rev(all_genes))
 dp$category <- factor(ifelse(dp$features.plot %in% ca_genes, "Ca\u00B2\u207A-related", "Na\u207A/K\u207A & water-related"),
                       c("Ca\u00B2\u207A-related", "Na\u207A/K\u207A & water-related"))
-dp$id <- factor(dp$id, grp_levels, labels = c("DCT2", "CNT1", "CNT1/CNT2\nintermediate", "CNT2", "CCD-PC"))
+dp$id <- factor(dp$id, grp_levels)
 pd <- ggplot(dp, aes(id, gene)) + geom_point(aes(size = pct.exp, colour = avg.exp.scaled)) +
   scale_colour_gradient(low = "grey85", high = expr_high, name = "Average\nexpression\n(scaled)") +
   scale_size_area(max_size = 6.5, limits = c(0, 100), breaks = c(0, 25, 50, 75, 100), name = "Percent\nexpressed") +
@@ -130,7 +132,7 @@ ggsave(file.path(out, paste0(stem, ".png")), pd, width = 7.2, height = 6.4, dpi 
 ggsave(file.path(out, paste0(stem, ".pdf")), pd, width = 7.2, height = 6.4, bg = "white", useDingbats = FALSE)
 
 # numbers behind the plot
-tab <- dp %>% transmute(group = gsub("\n", " ", id), gene = features.plot, pct_expressed = round(pct.exp, 1),
+tab <- dp %>% transmute(group = id, gene = features.plot, pct_expressed = round(pct.exp, 1),
                         avg_expression = signif(avg.exp, 4), avg_expression_scaled = round(avg.exp.scaled, 3))
 write.csv(tab, "results/human_atlas_CNT/confident_cnt_figures/tables/dotplot_DCT2_CNT_CD_Ca_water_genes.csv", row.names = FALSE)
 n_grp <- table(so$group); n_donor <- tapply(obs$donor_id[match(colnames(so), obs$cell)], so$group, function(x) length(unique(x)))
@@ -151,7 +153,7 @@ tab <- read.csv("results/human_atlas_CNT/confident_cnt_figures/tables/dotplot_DC
 ca_genes <- c("CASR", "PTH1R", "VDR", "KL", "S100G", "TRPV5", "CALB1", "SLC8A1")
 na_genes <- c("AVPR2", "AQP3", "AQP2", "NR3C2", "HSD11B2", "SCNN1G", "SCNN1B", "SCNN1A")
 all_genes <- c(ca_genes, na_genes)
-grp_levels <- c("DCT2", "CNT1", "CNT1/CNT2 intermediate", "CNT2", "CCD-PC")
+grp_levels <- c("DCT2", "CNT1", "CNTt", "CNT2", "CCD-PC")
 expr_high <- "#2B1D8F"
 
 tab <- tab %>%
@@ -160,7 +162,7 @@ tab <- tab %>%
          gene = factor(gene, rev(all_genes)),
          category = factor(ifelse(gene %in% ca_genes, "Ca\u00B2\u207A-related", "Na\u207A/K\u207A & water-related"),
                            c("Ca\u00B2\u207A-related", "Na\u207A/K\u207A & water-related")),
-         id = factor(group, grp_levels, labels = c("DCT2", "CNT1", "CNTt", "CNT2", "CCD-PC")))
+         id = factor(group, grp_levels))
 
 pd <- ggplot(tab, aes(id, gene)) + geom_point(aes(size = pct_expressed, colour = rel_max)) +
   scale_colour_gradient(low = "grey85", high = expr_high, limits = c(0, 1), breaks = c(0, 0.25, 0.5, 0.75, 1),

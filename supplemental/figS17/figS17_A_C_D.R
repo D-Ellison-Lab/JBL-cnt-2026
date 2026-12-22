@@ -3,7 +3,7 @@
 #
 # Inputs: results of data_preparation/human_cntt_discovery. Panel A = the last section (CNT1 end on the left, as in Figure 5);
 # panels C and D = mouse_positive_control (pm: scatter, then the % table). Also writes
-# human_per_nucleus_call_final.csv, used by Supplemental Fig. 21.
+# human_per_nucleus_call_final.csv, used by Supplemental Figs. 20B and 21.
 
 library(ggplot2)
 library(patchwork)
